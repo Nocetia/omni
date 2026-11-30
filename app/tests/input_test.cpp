@@ -5,6 +5,7 @@
 #include "referee.hpp"
 #include "bsp_usb.hpp"
 #include "main.h"
+#include "vt03_test.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,10 @@ using pnxtypes::status;
 unsigned checks = 0;
 unsigned failures = 0;
 unsigned cycle = 0;
+unsigned startup_cycle = 0;
+unsigned recovery_cycle = 0;
+bool recovering = false;
+uint32_t remote_received_ms = 0;
 uint32_t now_ms = 100;
 referee::state link{};
 template <typename T> referee::sample<T> packet{};
@@ -55,18 +60,16 @@ template <typename T> bool read_packet(referee::sample<T>& destination)
     return available<T>;
 }
 
+void publish_remote_frame()
+{
+    test::receive(test::encode_vt03(remote_input.value));
+}
+
 #if KEYBOARD_CONTROL
 // Exercise the real TaskInput coordinator with continuous, multi-turn yaw feedback.
 constexpr float front_position = math::two_pi + cfg::chassis.yaw_front;
 constexpr float rear_position = math::two_pi + cfg::chassis.yaw_rear;
 constexpr float start_yaw = 2.0f * math::two_pi + 1.0f;
-
-void publish_remote_frame()
-{
-    ++remote_input.sequence;
-    remote_input.received_ms = now_ms + 1;
-    remote_inputs.publish(remote_input);
-}
 
 void publish_yaw(float position, float velocity, float world_yaw)
 {
@@ -94,10 +97,115 @@ void next_cycle()
     check(gimbal_source.read(gimbal) == status::ok, "Input publishes complete gimbal input");
     check(chassis_source.read(chassis) == status::ok, "Input publishes complete chassis input");
 
+    if (startup_cycle == 0)
+    {
+        check(test::uart_starts == 1 && !test::uart_rx.valid() && !gimbal.remote.armed,
+            "An initial UART RX startup failure leaves Input running and disarmed");
+        ++startup_cycle;
+        now_ms += cfg::remote_retry_ms - 1;
+        return;
+    }
+    if (startup_cycle == 1)
+    {
+        check(test::uart_starts == 1,
+            "Input waits for the configured interval before retrying failed RX startup");
+        ++startup_cycle;
+        ++now_ms;
+        return;
+    }
+    if (startup_cycle == 2)
+    {
+        check(test::uart_starts == 2 && test::uart_stops == 1 && test::uart_rx.valid(),
+            "Failed UART startup is stopped and retried successfully at the retry interval");
+        ++startup_cycle;
+    }
+
+    if (recovering)
+    {
+        switch (recovery_cycle++)
+        {
+            case 0:
+            {
+                now_ms += 1000;
+                return;
+            }
+            case 1:
+            {
+                check(!gimbal.remote.armed && !chassis.remote.armed,
+                    "A long period without actual VT03 frames disarms both control chains");
+                remote_input.value.pause = true;
+                publish_remote_frame();
+                break;
+            }
+            case 2:
+            {
+                check(!gimbal.remote.armed && !chassis.remote.armed,
+                    "A reconnecting VT03 with pause held only establishes the edge baseline");
+                publish_remote_frame();
+                break;
+            }
+            case 3:
+            {
+                check(!gimbal.remote.armed && test::uart_starts == 2 && test::uart_stops == 1,
+                    "Holding pause across fresh frames does not arm or restart healthy UART");
+                remote_input.value.pause = false;
+                publish_remote_frame();
+                break;
+            }
+            case 4:
+            {
+                remote_input.value.pause = true;
+                publish_remote_frame();
+                break;
+            }
+            case 5:
+            {
+                check(gimbal.remote.armed && chassis.remote.armed,
+                    "A new pause press after reconnect arms both chains normally");
+                test::uart_status = status::error;
+                break;
+            }
+            case 6:
+            {
+                check(!gimbal.remote.armed && !chassis.remote.armed &&
+                          test::uart_stops == 2 && test::uart_starts == 3 &&
+                          test::uart_rx.valid(),
+                    "A real UART RX error disarms Input and restarts reception");
+                publish_remote_frame();
+                break;
+            }
+            case 7:
+            {
+                check(!gimbal.remote.armed,
+                    "The first frame after UART recovery cannot reuse a held pause edge");
+                remote_input.value.pause = false;
+                publish_remote_frame();
+                break;
+            }
+            case 8:
+            {
+                remote_input.value.pause = true;
+                publish_remote_frame();
+                break;
+            }
+            case 9:
+            {
+                check(gimbal.remote.armed && chassis.remote.armed,
+                    "UART recovery accepts a new pause edge and resumes normal control input");
+                throw finished{};
+            }
+        }
+        ++now_ms;
+        return;
+    }
+
     switch (cycle++)
     {
         case 0:
         {
+            check(test::uart_configures == 2 && test::uart_inits == 2 &&
+                      test::uart_starts == 2 && test::uart_line.baud_rate == 921600,
+                "Input starts the real VT03 receiver at the proven 921600 baud rate");
             check(!gimbal.shooter.heat_valid && !gimbal.vision_feedback.valid,
                 "No referee packets means no heat or telemetry feedback");
             check(!gimbal.remote.armed && !chassis.remote.armed,
@@ -126,10 +234,7 @@ void next_cycle()
             target.yaw = 0.5f;
             target.valid = true;
             vision::targets.publish(target);
-            remote_input.online = true;
-            remote_input.sequence = 1;
-            remote_input.received_ms = 101;
-            remote_inputs.publish(remote_input);
+            publish_remote_frame();
             break;
         }
         case 1:
@@ -151,9 +256,7 @@ void next_cycle()
             packet<PowerHeatData_t> = {{}, 30, 8};
             packet<PowerHeatData_t>.data.shoot_id1_17mm_cooling_heat = 25;
             remote_input.value.pause = true;
-            ++remote_input.sequence;
-            remote_input.received_ms = 102;
-            remote_inputs.publish(remote_input);
+            publish_remote_frame();
             break;
         }
         case 2:
@@ -165,6 +268,10 @@ void next_cycle()
             check(gimbal.remote.armed && chassis.remote.armed &&
                       gimbal.remote.session == chassis.remote.session,
                 "Remote edge is mapped once and shared by both control chains");
+            remote_received_ms = gimbal.remote.received_ms;
+            check(remote_received_ms == now_ms &&
+                      chassis.remote.received_ms == remote_received_ms,
+                "Original receiver frames use their Input processing timestamp");
             check(!gimbal.vision_feedback.valid && !telemetry_source.available(),
                 "Telemetry waits for the first measured bullet speed");
             available<ShootData_t> = true;
@@ -178,6 +285,9 @@ void next_cycle()
         }
         case 3:
         {
+            check(gimbal.remote.received_ms == remote_received_ms &&
+                      chassis.remote.received_ms == remote_received_ms && gimbal.remote.armed,
+                "An online cached read neither refreshes frame time nor replays pause");
             check(gimbal.vision_feedback.valid && gimbal.vision_feedback.detect_color &&
                       gimbal.vision_feedback.bullet_count == 3,
                 "All own-barrel shot callbacks are counted between two input cycles");
@@ -200,6 +310,8 @@ void next_cycle()
                 "Repeated aggregation never refreshes source timestamps");
             check(!gimbal.remote.armed && !chassis.remote.armed,
                 "Remote timeout remains independent of the referee online state");
+            check(test::uart_starts == 2 && test::uart_stops == 1,
+                "Ordinary remote silence does not restart a healthy UART receiver");
             link.online = false;
             break;
         }
@@ -231,7 +343,8 @@ void next_cycle()
             publish_yaw(front_position + 0.2f, 0.0f, start_yaw);
             break;
 #else
-            throw finished{};
+            recovering = true;
+            break;
 #endif
         }
 #if KEYBOARD_CONTROL
@@ -257,13 +370,15 @@ void next_cycle()
             remote_input.value.key.Q = 0;
             remote_input.value.key.R = 1;
             publish_remote_frame();
+            remote_input.value.key.R = 0;
+            publish_remote_frame();
             break;
         }
         case 11:
         {
             check(gimbal.remote.gimbal.mode == gimbal::mode::turn &&
                       near(gimbal.remote.gimbal.yaw_target, start_yaw + math::pi),
-                "R adds pi to continuous world yaw even when the gimbal is off the front zero");
+                "An R press and release in one RX batch still requests the pi world-yaw turn");
             check(chassis.remote.chassis.head == chassis::head::front &&
                       gimbal.remote.chassis.head == chassis::head::front &&
                       chassis.remote.chassis.mode == chassis::mode::decoupled &&
@@ -388,7 +503,8 @@ void next_cycle()
             check(gimbal.remote.armed && gimbal.remote.gimbal.mode == gimbal::mode::manual &&
                       chassis.remote.chassis.head == chassis::head::front,
                 "Rearming does not replay an interrupted head turn");
-            throw finished{};
+            recovering = true;
+            break;
         }
 #endif
         default:
@@ -476,7 +592,7 @@ pnxtypes::status write(const uint8_t*, uint32_t, uint32_t&, uint32_t) noexcept
 
 int main()
 {
-    remote_inputs.init();
+    test::uart_failed_starts = 1;
     gimbal_feedback.init();
     chassis_feedback.init();
     gimbal_inputs.init();

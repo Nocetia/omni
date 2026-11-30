@@ -2,16 +2,41 @@
 #include "Service/vision.hpp"
 #include "configs/robot_config.hpp"
 #include "referee.hpp"
+#include "remoter_receiver.hpp"
+#include "user_config.hpp"
 #include "main.h"
 #include "tx_api.h"
 
 #include <atomic>
 #include <cmath>
+#include <optional>
 
 namespace
 {
 std::atomic<uint32_t> shot_count{0};
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
+
+robot::remote::controller remote_control(robot::cfg::remote);
+robot::remote::input remote_input{};
+bool remote_ready = false;
+
+// The existing receiver calls Decode from Input's read(), after restoring interrupts.
+// Only successful decodes advance events; read() may otherwise return the same cached value.
+pnxtypes::status decode_remote(const uint8_t* bytes, uint16_t size, remotes::reading& value)
+{
+    const auto result = remotes::vt03::decode(bytes, size, value);
+    if (result == pnxtypes::status::ok && remotes::enabled())
+    {
+        remote_input = {value, remote_ready, remote_input.sequence + 1U, HAL_GetTick()};
+        remote_control.on_frame(remote_input);
+    }
+    return result;
+}
+
+using remote_receiver = remotes::receiver<remotes::vt03::frame_size, decode_remote>;
+// UART retains this instance and DMA buffer; only Input calls read().
+std::optional<remote_receiver> receiver;
+memory::buffer<64> remote_dma RAM_D1_BSS;
 
 struct referee_samples
 {
@@ -145,29 +170,30 @@ void input_thread_entry(ULONG)
 {
     using namespace robot;
 
-    remote::controller control(cfg::remote);
-    auto source = remote_inputs.subscribe();
     auto gimbal_source = gimbal_feedback.subscribe();
     auto chassis_source = chassis_feedback.subscribe();
     auto attitude = imu::attitude::output.subscribe();
     auto targets = vision::targets.subscribe();
-    if (!source.valid() || !gimbal_source.valid() || !chassis_source.valid() || !attitude.valid() ||
+    if (!gimbal_source.valid() || !chassis_source.valid() || !attitude.valid() ||
         !targets.valid())
     {
         return;
     }
 
-    remote::input input{};
     gimbal_sample gimbal_motors{};
     chassis_sample chassis_motors{};
     gimbal_input gimbal{};
     chassis_input chassis{};
     referee_samples referee_data{};
     head_switch heading{};
+    auto line = user_config::vt03_line;
+    line.baud_rate = cfg::vt03_baud_rate;
+    bool started = receiver.emplace().start(user_config::vt03_uart, line, remote_dma) ==
+                   pnxtypes::status::ok;
+    uint32_t last_attempt_ms = HAL_GetTick();
     uint32_t previous_ms = HAL_GetTick();
     for (;;)
     {
-        source.read(input);
         gimbal_source.read(gimbal_motors);
         chassis_source.read(chassis_motors);
         attitude.read(gimbal.attitude);
@@ -176,12 +202,33 @@ void input_thread_entry(ULONG)
         const float dt_s = static_cast<float>(now_ms - previous_ms) * 0.001f;
         previous_ms = now_ms;
 
-        // A cached online flag survives receiver stalls; also disarm after a missed deadline.
-        auto sample = input;
-        sample.online = sample.online &&
-                        now_ms - sample.received_ms <= cfg::control.command_timeout_ms &&
-                        dt_s <= cfg::control.max_dt_s;
-        auto command = control.update(sample, dt_s);
+        const bool rx_ready = started &&
+                              bsp::usart::rx_status(user_config::vt03_uart.instance) ==
+                                  pnxtypes::status::ok;
+        // Silence only expires the input. Restart UART only when startup/RX has failed.
+        if (!rx_ready && now_ms - last_attempt_ms >= cfg::remote_retry_ms)
+        {
+            last_attempt_ms = now_ms;
+            started = false;
+            if (bsp::usart::stop_rx(user_config::vt03_uart.instance) == pnxtypes::status::ok)
+            {
+                // Original start() retains parser/cache state; reconstruct only after RX stops.
+                started = receiver.emplace().start(user_config::vt03_uart, line, remote_dma) ==
+                          pnxtypes::status::ok;
+            }
+        }
+
+        remote_ready = rx_ready && dt_s <= cfg::control.max_dt_s;
+        remote_input.online = remote_input.online && remote_ready && remotes::enabled() &&
+                              now_ms - remote_input.received_ms <
+                                  user_config::remoter::offline_timeout_ms;
+        // Expire the previous session before consuming reconnection frames.
+        remote_control.on_frame(remote_input);
+        // This bool means online, not new frame. decode_remote handles each actual frame.
+        const bool online = receiver->read(remote_input.value, now_ms,
+            user_config::remoter::offline_timeout_ms);
+        remote_input.online = remote_input.online && online && remote_ready && remotes::enabled();
+        auto command = remote_control.update(remote_input, dt_s);
         // Consume R synchronously; only persistent turn targets cross latest-value topics.
         update_head(command, gimbal_motors, gimbal.attitude, now_ms, heading);
         gimbal.remote = command;

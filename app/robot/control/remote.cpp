@@ -10,7 +10,7 @@ controller::controller(const cfg::remote_params& config) : config_(config)
 {
 }
 
-command controller::update(const input& input, float dt_s)
+void controller::on_frame(const input& input)
 {
     const auto& value = input.value;
     bool values_valid = std::isfinite(value.right_x) && std::isfinite(value.right_y) &&
@@ -20,30 +20,27 @@ command controller::update(const input& input, float dt_s)
     values_valid = values_valid && std::isfinite(value.mouse_x) && std::isfinite(value.mouse_y);
 #endif
     // Link loss must clear toggles; invalid samples must not become motion or firing events.
-    if (!input.online || !std::isfinite(dt_s) || dt_s <= 0.0f || !values_valid)
+    if (!input.online || !values_valid)
     {
         reset(input);
         online_ = false;
-        return {};
+        return;
     }
     // Reconnection establishes an edge baseline; a button already held cannot unlock.
     if (!online_)
     {
         reset(input);
-        return {};
+        return;
     }
 
     const bool new_frame = input.sequence != sequence_;
-    // Latest-value input can skip a press/release pair. A sequence gap must disarm,
-    // otherwise a missed pause could leave motion enabled while fresh frames keep arriving.
+    // A skipped frame may contain pause. Keep the sequence-gap reset even though
+    // Input normally consumes every decoded frame.
     if (new_frame && input.sequence - sequence_ != 1U)
     {
         reset(input);
-        return {};
+        return;
     }
-#if KEYBOARD_CONTROL
-    bool turn_requested = false;
-#endif
     if (new_frame)
     {
         if (value.pause && !previous_.pause)
@@ -91,9 +88,9 @@ command controller::update(const input& input, float dt_s)
             {
                 roll_enabled_ = !roll_enabled_;
             }
-            turn_requested = value.key.R && !previous_.key.R;//++防止没判别到
-            if (turn_requested)
+            if (value.key.R && !previous_.key.R)
             {
+                turn_requested_ = true;
                 spin_enabled_ = false;
             }
 #endif
@@ -124,6 +121,19 @@ command controller::update(const input& input, float dt_s)
         previous_ = value;
         sequence_ = input.sequence;
     }
+}
+
+command controller::update(const input& input, float dt_s)
+{
+    if (!std::isfinite(dt_s) || dt_s <= 0.0f)
+    {
+        reset(input);
+        online_ = false;
+        return {};
+    }
+    // Also accepts a single new frame; repeated sequence numbers never replay events.
+    on_frame(input);
+    const auto& value = input.value;
 
     command output{};
     output.received_ms = input.received_ms;
@@ -182,8 +192,9 @@ command controller::update(const input& input, float dt_s)
     output.chassis.wz = spin ? config_.wz : 0.0f;
     output.chassis.mode = decoupled ? chassis::mode::decoupled : chassis::mode::follow;
 #if KEYBOARD_CONTROL
-    output.chassis.ifturn = turn_requested;
+    output.chassis.ifturn = turn_requested_;
 #endif
+    turn_requested_ = false;
     output.mouse_yaw = mouse_yaw_;
     output.mouse_pitch = mouse_pitch_;
     output.shots = shots_;
@@ -196,6 +207,7 @@ void controller::clear_session()
     autoaim_ = false;
     roll_enabled_ = false;
     spin_enabled_ = false;
+    turn_requested_ = false;
     aim_rune_ = false;
     high_frequency_ = true;
     wheel_ready_ = false;

@@ -7,11 +7,11 @@
 `robot/control/control.hpp` 集中定义业务数据和接口；`control.cpp` 只组织两条控制链。
 Remote、Gimbal、Shooter、Chassis 业务函数及四个任务入口已实现，Vision 已接入 USB 收发。
 TaskInput 已聚合遥控、姿态、视觉目标、电机反馈和裁判数据，并生成视觉遥测。
-遥控/电机硬件采集和实际电机发送尚未完成，当前默认参数也不会使能电机。
+VT03 已由 Input 接入 UART DMA；电机硬件采集和实际电机发送尚未完成，当前默认参数也不会使能电机。
 下面第 1～31 节保留为架构设计参考，其中示例文件、API、CAN 编号不代表当前接线。
 
 ```text
-remote_inputs / gimbal_feedback / chassis_feedback ─┐
+VT03 receiver / gimbal_feedback / chassis_feedback ─┐
 imu::attitude::output / vision::targets ─────────────┼→ TaskInput
 referee::read() ────────────────────────────────────┘     ├→ gimbal_inputs → TaskGimbal
                                                         ├→ chassis_inputs → TaskChassis
@@ -126,7 +126,7 @@ R 会清除进入换头前的小陀螺状态；换头期间的新 R 不排队。
   这是名义调度间隔，不是硬实时测量结果；`dt_s` 使用实际经过时间。
 - `now_ms`、所有 `received_ms` 使用 `HAL_GetTick()` 的同一毫秒时钟。
   读取缓存不能刷新源数据时间；电机快照时间与 IMU、Vision 各自接收时间分别保留。
-- 硬件适配方发布 `remote_inputs`、`gimbal_feedback`（`gimbal_sample`）和
+- 硬件适配方发布 `gimbal_feedback`（`gimbal_sample`）和
   `chassis_feedback`（`chassis_sample`），每个 topic 仅一个写入者。
   输入发布者在任务上下文发布完整副本，不能在 ISR 使用依赖 mutex 的 `msg::topic`。
   `gimbal_sample` 仅含云台及三个发射电机反馈，裁判字段由 Input 填写。
@@ -137,12 +137,20 @@ R 会清除进入换头前的小陀螺状态；换头期间的新 R 不排队。
 - `msg` 的 mutex 只保护快照复制，不跨越控制计算；忙时保留旧快照，由时间检查判断能否继续使用。
   `gimbal_outputs/chassis_outputs` 目前用于结果观察，发布竞争允许跳过一次；
   接电机时应在各自控制线程直接应用本周期输出，不将这些无时戳的缓存当成可靠电机发送队列。
-- 遥控 `sequence` 必须逐解码帧递增，不能每次读缓存都加一。
-  原始 latest-value 输入若跳帧，会失能并要求重新解锁，因为丢失的帧可能包含 pause。
-  接入时应保证逐帧处理；现有 `receiver::read()` 还缺帧序号，需要补齐后接入。
+- Input 独占 VT03 UART RX，复用原有 `remotes::receiver`，不修改 devices 或新增遥控线程。
+  端口使用 `user_config::vt03_uart`，复制 `vt03_line` 后按 app 的 `cfg::vt03_baud_rate`
+  覆盖波特率，默认 921600、8N1。静态 DMA 缓冲和 receiver 持续存活至固件结束。
+  原 receiver 的 `read(value, now_ms, timeout_ms)` 返回在线状态，可能重复返回缓存。
+  app 通过已有 Decode 模板参数调用 VT03 解码器；每次成功解码才增加 `sequence` 并调用
+  `remote::controller::on_frame()`。该回调在 Input 线程、原 receiver 恢复中断后执行，
+  不是 UART ISR。`received_ms` 是解析时刻，不是物理收包时刻，空轮询不更新时间或重放鼠标。
+  每周期只调用一次 `update()` 推进速度斜坡；沿用原 receiver 的队列、临界区和超时语义，
+  不新增应用关中断操作或溢出／断流保护。失联阈值使用 `remoter.offline_timeout_ms`。
+  正常静默不重启 UART；启动/RX 错误按 `cfg::remote_retry_ms` 重试。原 `start()` 不清缓存，
+  因此必须成功停止 RX 后，才在原地重建 receiver 并启动，不分配堆内存。
 - Input 中的遥控映射使用累计鼠标位移和单发计数，两条下游控制链频率不同时不会重复消费同一事件。
   新解锁会话重新建立累计量基线；延迟期间多个单发只合并为一次，不恢复后补打一串。
-  这不意味着原始遥控 latest-value topic 能保存每一帧。
+  R 按下事件保留至本周期映射完成，不因同批收到松开帧而丢失；原始遥控不再使用 latest-value topic。
 - IMU 使用 `imu::attitude::state`。姿态、陀螺仪和视觉角度必须先统一到相同坐标系；
   当前 Gimbal 按 ZYX 姿态把机体系角速度换成 Euler 角速度，不能把原始 gyro 分量直接当作轴角速度。
   BMI088/DMIMU 的轴向和安装关系仍需采集方统一。
@@ -167,7 +175,7 @@ R 会清除进入换头前的小陀螺状态；换头期间的新 R 不排队。
 `robot/configs/robot_config.hpp` 中未确认的增益、速度、几何限制保持未使能默认值，
 需要实测填写，不能直接上电试转。当前配置为 Gimbal FDCAN1、Chassis FDCAN2；
 Roll/左摩擦轮的 ID，以及底盘左前/左后的 ID 存在重复，须结合电机型号确认和修正后才能接线。
-遥控/电机采集适配、IMU/视觉坐标对齐、电机模式适配、轮速闭环和功率限制、
+电机采集适配、IMU/视觉坐标对齐、电机模式适配、轮速闭环和功率限制、
 实际 CAN 发送仍是后续工作；
 当前没有新增统一 Motor Thread。
 

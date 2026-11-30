@@ -316,6 +316,8 @@ namespace robot
         public:
             explicit controller(const cfg::remote_params& config);
 
+            // Input consumes every decoded frame before advancing the control cycle once.
+            void on_frame(const input& input);
             command update(const input& input, float dt_s);
             void reset(const input& input);
 
@@ -331,6 +333,7 @@ namespace robot
             bool autoaim_ = false;
             bool roll_enabled_ = false;
             bool spin_enabled_ = false;
+            bool turn_requested_ = false;
             bool aim_rune_ = false;
             bool high_frequency_ = true;
             bool wheel_ready_ = false;
@@ -423,9 +426,8 @@ namespace robot
         cfg::control_params config_;
     };
 
-    // Single writers: receiver/motor adapters, TaskInput, then each control task.
+    // Single writers: motor adapters, TaskInput, then each control task.
     // msg copies under a mutex; no controller instance or motor object is shared by tasks.
-    inline msg::topic<remote::input> remote_inputs;
     inline msg::topic<gimbal_sample> gimbal_feedback;
     inline msg::topic<chassis_sample> chassis_feedback;
     inline msg::topic<gimbal_input> gimbal_inputs;

@@ -53,6 +53,8 @@ inline constexpr control_params control{remote, gimbal, shooter, chassis, 0.02f}
 inline constexpr thread_params gimbal_thread{4096, 4, 1};
 inline constexpr thread_params chassis_thread{4096, 4, 1};
 inline constexpr thread_params input_thread{4096, 3, 1};
+inline constexpr uint32_t vt03_baud_rate = 921600;
+inline constexpr uint32_t remote_retry_ms = 100; // UART startup/RX error retry, as in big_head.
 inline constexpr thread_params vision_thread{2048, 11, 2};
 // Per USB transfer, in milliseconds. Bound host stalls independently of the control tasks.
 inline constexpr uint32_t vision_write_timeout_ms = 20;

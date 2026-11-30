@@ -726,6 +726,72 @@ void test_remote()
         "Reconnection requires a fresh release/press of pause");
 }
 
+void test_remote_frames()
+{
+    cfg::remote_params config{};
+    config.vx = 2.0f;
+    config.keyboard_accel = 1.0f;
+    config.mouse_yaw = 0.01f;
+    remote::controller controller(config);
+    remote::input input{};
+    input.online = true;
+    input.received_ms = 100;
+    input.sequence = 1;
+    controller.on_frame(input);
+    input.value.pause = true;
+    ++input.sequence;
+    controller.on_frame(input);
+    input.value.pause = false;
+    input.value.fn_2 = true;
+    ++input.sequence;
+    controller.on_frame(input);
+    input.value.fn_2 = false;
+    input.value.wheel = 1.0f;
+    input.value.mouse_x = 5.0f;
+    input.value.key.R = 1;
+    input.value.key.W = 1;
+    ++input.sequence;
+    controller.on_frame(input);
+    input.value.wheel = 0.0f;
+    input.value.mouse_x = 3.0f;
+    input.value.key.R = 0;
+    ++input.sequence;
+    controller.on_frame(input);
+
+    auto output = controller.update(input, 0.01f);
+    check(output.armed && output.shooter.enabled && output.shots == 1,
+        "A batch preserves pause, friction and wheel edges in receive order");
+#if KEYBOARD_CONTROL
+    check(output.chassis.ifturn && near(output.mouse_yaw, -0.08f),
+        "A batched R release preserves the request and all mouse displacements");
+    check(near(output.chassis.vx, 0.01f),
+        "A batch advances keyboard acceleration once per Input cycle");
+#endif
+    output = controller.update(input, 0.01f);
+    check(output.shots == 1 && !output.chassis.ifturn,
+        "The last cached frame cannot replay batched shot or turn events");
+#if KEYBOARD_CONTROL
+    check(near(output.mouse_yaw, -0.08f) && near(output.chassis.vx, 0.02f),
+        "A cached frame holds mouse displacement while time-dependent motion continues");
+    ++input.sequence;
+    controller.on_frame(input);
+    ++input.sequence;
+    controller.on_frame(input);
+    output = controller.update(input, 0.01f);
+    check(near(output.mouse_yaw, -0.14f),
+        "Two new frames with identical mouse payloads each add their displacement");
+#endif
+    input.value.key.R = 1;
+    ++input.sequence;
+    controller.on_frame(input);
+    input.value.pause = true;
+    ++input.sequence;
+    controller.on_frame(input);
+    output = controller.update(input, 0.01f);
+    check(!output.armed && !output.chassis.ifturn && !output.shooter.enabled,
+        "A later pause in the same batch clears pending actions before publication");
+}
+
 #if KEYBOARD_CONTROL
 void test_keyboard_remote()
 {
@@ -1125,6 +1191,7 @@ int main()
     test_chassis_modes();
     test_decoupled_yaw_hold();
     test_remote();
+    test_remote_frames();
 #if KEYBOARD_CONTROL
     test_keyboard_remote();
 #endif

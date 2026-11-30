@@ -32,8 +32,7 @@ extern "C" void app_start()
     using namespace robot;
 
     // No thread may access a topic before its synchronization object exists.
-    if (remote_inputs.init() != pnxtypes::status::ok ||
-        gimbal_feedback.init() != pnxtypes::status::ok ||
+    if (gimbal_feedback.init() != pnxtypes::status::ok ||
         chassis_feedback.init() != pnxtypes::status::ok ||
         imu::attitude::output.init() != pnxtypes::status::ok ||
         gimbal_inputs.init() != pnxtypes::status::ok ||

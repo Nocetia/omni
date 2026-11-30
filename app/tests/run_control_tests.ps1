@@ -1,7 +1,7 @@
 param(
     [string]$Compiler = "C:/msys64/ucrt64/bin/g++.exe",
     [string]$CompileDatabase = "",
-    [ValidateSet("all", "control", "input")]
+    [ValidateSet("all", "control", "input", "remote")]
     [string]$Suite = "all",
     [switch]$KeyboardControl
 )
@@ -61,7 +61,7 @@ $controlSources = @("control", "remote", "axis", "gimbal", "shooter", "chassis")
 $suites = @($Suite)
 if ($Suite -eq "all")
 {
-    $suites = @("control", "input")
+    $suites = @("control", "input", "remote")
 }
 
 Push-Location $entry.directory
@@ -70,16 +70,30 @@ try
     foreach ($name in $suites)
     {
         $executable = Join-Path $build "$($name)_test.exe"
-        $sources = @($controlSources)
-        $sources += Join-Path $repo "app/robot/Service/ServiceVision.cpp"
-        $sources += Join-Path $PSScriptRoot "$($name)_test.cpp"
+        $sources = @()
+        if ($name -ne "remote")
+        {
+            $sources += $controlSources
+            $sources += Join-Path $repo "app/robot/Service/ServiceVision.cpp"
+            $sources += Join-Path $PSScriptRoot "$($name)_test.cpp"
+        }
+        else
+        {
+            $sources += Join-Path $PSScriptRoot "remote_receiver_test.cpp"
+        }
         if ($name -eq "input")
         {
             $sources += Join-Path $repo "app/robot/Task/TaskInput.cpp"
         }
-        else
+        elseif ($name -eq "control")
         {
             $sources += Join-Path $PSScriptRoot "stubs/vision_runtime.cpp"
+        }
+        if ($name -ne "control")
+        {
+            $sources += Join-Path $repo "devices/remoter/remoter/src/remoter.cpp"
+            $sources += Join-Path $repo "devices/remoter/vt03/src/vt03.cpp"
+            $sources += Join-Path $PSScriptRoot "stubs/remote_uart.cpp"
         }
         $arguments = @("-std=c++17", "-O0", "-g", "-Wall", "-Wextra", "-Werror", "-static",
             "-I" + (Join-Path $PSScriptRoot "stubs")) +
