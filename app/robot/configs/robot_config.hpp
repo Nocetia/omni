@@ -33,7 +33,7 @@ inline constexpr std::uint16_t roll_feedback_id = 0x13;
 inline constexpr float dm_position_limit = 2.0f * math::two_pi;
 inline constexpr float dm_velocity_limit = 15.0f;
 inline constexpr float dm_torque_limit = 10.0f;
-inline constexpr std::uint32_t roll_tx_period_us = 4000;
+inline constexpr std::uint32_t roll_tx_period_us = 4000;//us, 250 Hz, for roll motor
 
 // DJI speed-loop gains are discrete values tuned for the 1 ms motor tasks.
 inline constexpr pid_params fric_speed_pid{100.0f, 0.0f, 0.0f, 3.0f};

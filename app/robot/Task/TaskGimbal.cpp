@@ -109,6 +109,7 @@ bool gimbal_motors_register() noexcept
     if (!shooter_motors.register_motor(fric_left, cfg::shooter_can.instance, cfg::fric_left_id) ||
         !shooter_motors.register_motor(fric_right, cfg::shooter_can.instance, cfg::fric_right_id) ||
         !shooter_motors.register_motor(trigger, cfg::shooter_can.instance, cfg::trigger_id) ||
+        
         !gimbal_motors.register_motor(
             yaw_motor, cfg::gimbal_can.instance, cfg::yaw_control_id, cfg::yaw_feedback_id) ||
         !gimbal_motors.register_motor(
@@ -142,7 +143,7 @@ void gimbal_thread_entry(ULONG)
         shooter_motors.update_feedback(fric_left);
         shooter_motors.update_feedback(fric_right);
         shooter_motors.update_feedback(trigger);
-        
+
         gimbal_motors.update_feedback(yaw_motor);
         gimbal_motors.update_feedback(pitch_motor);
         gimbal_motors.update_feedback(roll_motor);
