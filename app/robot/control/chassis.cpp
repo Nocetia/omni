@@ -19,8 +19,8 @@ output controller::update(const command& command, const feedback& feedback)
         return output;
     }
 
-    const motor_feedback* motors[]{&feedback.wheel_lf, &feedback.wheel_lb, &feedback.wheel_rf,
-        &feedback.wheel_rb};
+    const motor_feedback* motors[]{&feedback.wheel_lf, &feedback.wheel_lb, &feedback.wheel_rb,
+        &feedback.wheel_rf};
     for (unsigned i = 0; i < 4; ++i)
     {
         // Three-wheel actuation no longer produces the requested four-wheel chassis motion.
@@ -30,6 +30,7 @@ output controller::update(const command& command, const feedback& feedback)
         }
     }
 
+    // LF, LB, RB, RF: counter-clockwise viewed from above, starting at the front left.
     // Square X-drive: positive wheel tangents all contribute to counter-clockwise yaw.
     constexpr float diagonal = 0.7071067812f;
     const float x = diagonal * command.vx;
@@ -38,8 +39,8 @@ output controller::update(const command& command, const feedback& feedback)
     float speed[]{
         (-x + y + rotation) / config_.wheel_radius_m,
         (-x - y + rotation) / config_.wheel_radius_m,
-        (x + y + rotation) / config_.wheel_radius_m,
         (x - y + rotation) / config_.wheel_radius_m,
+        (x + y + rotation) / config_.wheel_radius_m,
     };
     float peak = 0.0f;
     for (const float value : speed)
@@ -54,8 +55,8 @@ output controller::update(const command& command, const feedback& feedback)
 
     // Scale every wheel together to preserve the commanded translation/yaw ratio.
     const float scale = peak > config_.max_wheel_speed ? config_.max_wheel_speed / peak : 1.0f;
-    motor_command* commands[]{&output.wheel_lf, &output.wheel_lb, &output.wheel_rf,
-        &output.wheel_rb};
+    motor_command* commands[]{&output.wheel_lf, &output.wheel_lb, &output.wheel_rb,
+        &output.wheel_rf};
     for (unsigned i = 0; i < 4; ++i)
     {
         commands[i]->mode = motor::mode::vel;

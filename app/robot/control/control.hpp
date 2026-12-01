@@ -260,18 +260,19 @@ namespace robot
 
         struct feedback
         {
+            // Counter-clockwise viewed from above: LF, LB, RB, RF.
             motor_feedback wheel_lf{};
             motor_feedback wheel_lb{};
-            motor_feedback wheel_rf{};
             motor_feedback wheel_rb{};
+            motor_feedback wheel_rf{};
         };
 
         struct output
         {
             motor_command wheel_lf{};
             motor_command wheel_lb{};
-            motor_command wheel_rf{};
             motor_command wheel_rb{};
+            motor_command wheel_rf{};
         };
 
         class controller

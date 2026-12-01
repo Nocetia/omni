@@ -77,6 +77,10 @@ referee::read() ─────────────────────�
 Front/Rear 仅选择跟随对齐零位，物理底盘坐标系和轮序不变。TaskInput 启动时使用 Front，
 R 换头完成后保持新的 Head，失能不清除已经完成的 Head。
 
+四轮统一按俯视逆时针顺序排列：左前 LF、左后 LB、右后 RB、右前 RF。
+`chassis_params::wheel_dir[0..3]`、轮速解算、反馈和输出结构均采用此顺序；
+当前 CAN2 的反馈 ID 依次为 `0x201/0x202/0x203/0x204`。换头不重排物理轮子。
+
 在 `robot/configs/robot_config.hpp` 的 `cfg::chassis` 填写 `yaw_front/yaw_rear`：
 两者都是云台分别对准物理车头/车尾时的 Yaw 电机反馈位置，单位 rad；当前 `0/π` 只是占位。
 `yaw_direction` 取 ±1，使云台相对底盘左转为正。`follow_kp` 单位为 (rad/s)/rad，
@@ -173,8 +177,8 @@ R 会清除进入换头前的小陀螺状态；换头期间的新 R 不排队。
 未解锁或数据失效返回 `relax`；视觉失效回到手动目标，不允许自动开火。
 
 `robot/configs/robot_config.hpp` 中未确认的增益、速度、几何限制保持未使能默认值，
-需要实测填写，不能直接上电试转。当前配置为 Gimbal FDCAN1、Chassis FDCAN2；
-Roll/左摩擦轮的 ID，以及底盘左前/左后的 ID 存在重复，须结合电机型号确认和修正后才能接线。
+需要实测填写，不能直接上电试转。当前配置为 Shooter FDCAN1、Chassis FDCAN2、Gimbal FDCAN3；
+底盘轮序为 LF/LB/RB/RF，云台 ID 和控制协议仍须结合实际电机型号确认后才能接线。
 电机采集适配、IMU/视觉坐标对齐、电机模式适配、轮速闭环和功率限制、
 实际 CAN 发送仍是后续工作；
 当前没有新增统一 Motor Thread。

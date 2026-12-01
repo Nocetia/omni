@@ -365,6 +365,26 @@ void test_shooter()
 
 void test_chassis()
 {
+    motor_feedback readings[4]{};
+    motor_command commands[4]{};
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        readings[i].fdb.velocity = static_cast<float>(i + 1);
+        commands[i].cmd.velocity = static_cast<float>(i + 1);
+    }
+    const chassis::feedback ordered_feedback{readings[0], readings[1], readings[2], readings[3]};
+    const chassis::output ordered_output{commands[0], commands[1], commands[2], commands[3]};
+    check(near(ordered_feedback.wheel_lf.fdb.velocity, 1.0f) &&
+              near(ordered_feedback.wheel_lb.fdb.velocity, 2.0f) &&
+              near(ordered_feedback.wheel_rb.fdb.velocity, 3.0f) &&
+              near(ordered_feedback.wheel_rf.fdb.velocity, 4.0f),
+        "Wheel feedback aggregate order is LF, LB, RB, RF");
+    check(near(ordered_output.wheel_lf.cmd.velocity, 1.0f) &&
+              near(ordered_output.wheel_lb.cmd.velocity, 2.0f) &&
+              near(ordered_output.wheel_rb.cmd.velocity, 3.0f) &&
+              near(ordered_output.wheel_rf.cmd.velocity, 4.0f),
+        "Wheel output aggregate order is LF, LB, RB, RF");
+
     cfg::chassis_params config{};
     config.wheel_radius_m = 0.1f;
     config.radius_m = 0.2f;
@@ -372,35 +392,53 @@ void test_chassis()
     chassis::feedback feedback{};
     feedback.wheel_lf.state = motor::state::online;
     feedback.wheel_lb.state = motor::state::online;
-    feedback.wheel_rf.state = motor::state::online;
     feedback.wheel_rb.state = motor::state::online;
+    feedback.wheel_rf.state = motor::state::online;
     chassis::controller controller(config);
     auto output = controller.update({true, 1.0f, 0.0f, 0.0f}, feedback);
     check(near(output.wheel_lf.cmd.velocity, -7.0710678f) &&
               near(output.wheel_lb.cmd.velocity, -7.0710678f) &&
-              near(output.wheel_rf.cmd.velocity, 7.0710678f) &&
-              near(output.wheel_rb.cmd.velocity, 7.0710678f),
+              near(output.wheel_rb.cmd.velocity, 7.0710678f) &&
+              near(output.wheel_rf.cmd.velocity, 7.0710678f),
         "X-drive forward wheel projection");
     output = controller.update({true, 0.0f, 1.0f, 0.0f}, feedback);
     check(near(output.wheel_lf.cmd.velocity, 7.0710678f) &&
               near(output.wheel_lb.cmd.velocity, -7.0710678f) &&
-              near(output.wheel_rf.cmd.velocity, 7.0710678f) &&
-              near(output.wheel_rb.cmd.velocity, -7.0710678f),
+              near(output.wheel_rb.cmd.velocity, -7.0710678f) &&
+              near(output.wheel_rf.cmd.velocity, 7.0710678f),
         "X-drive left wheel projection");
     output = controller.update({true, 0.0f, 0.0f, 1.0f}, feedback);
     check(near(output.wheel_lf.cmd.velocity, 2.0f) && near(output.wheel_lb.cmd.velocity, 2.0f) &&
-              near(output.wheel_rf.cmd.velocity, 2.0f) && near(output.wheel_rb.cmd.velocity, 2.0f),
+              near(output.wheel_rb.cmd.velocity, 2.0f) && near(output.wheel_rf.cmd.velocity, 2.0f),
         "X-drive counter-clockwise wheel projection");
     const auto unlimited = controller.update({true, 1.0f, 0.5f, 1.0f}, feedback);
+    config.wheel_dir[2] = -1.0f;
+    chassis::controller reversed_rb(config);
+    output = reversed_rb.update({true, 1.0f, 0.5f, 1.0f}, feedback);
+    check(near(output.wheel_lf.cmd.velocity, unlimited.wheel_lf.cmd.velocity) &&
+              near(output.wheel_lb.cmd.velocity, unlimited.wheel_lb.cmd.velocity) &&
+              near(output.wheel_rb.cmd.velocity, -unlimited.wheel_rb.cmd.velocity) &&
+              near(output.wheel_rf.cmd.velocity, unlimited.wheel_rf.cmd.velocity),
+        "Third installation direction applies only to the right-back wheel");
+    config.wheel_dir[2] = 1.0f;
+    config.wheel_dir[3] = -1.0f;
+    chassis::controller reversed_rf(config);
+    output = reversed_rf.update({true, 1.0f, 0.5f, 1.0f}, feedback);
+    check(near(output.wheel_lf.cmd.velocity, unlimited.wheel_lf.cmd.velocity) &&
+              near(output.wheel_lb.cmd.velocity, unlimited.wheel_lb.cmd.velocity) &&
+              near(output.wheel_rb.cmd.velocity, unlimited.wheel_rb.cmd.velocity) &&
+              near(output.wheel_rf.cmd.velocity, -unlimited.wheel_rf.cmd.velocity),
+        "Fourth installation direction applies only to the right-front wheel");
+    config.wheel_dir[3] = 1.0f;
     config.max_wheel_speed = 5.0f;
     config.wheel_dir[1] = -1.0f;
     chassis::controller limited(config);
     output = limited.update({true, 1.0f, 0.5f, 1.0f}, feedback);
     const float scale = 5.0f / unlimited.wheel_rf.cmd.velocity;
-    check(near(output.wheel_rf.cmd.velocity, 5.0f) &&
-              near(output.wheel_lf.cmd.velocity, unlimited.wheel_lf.cmd.velocity * scale) &&
+    check(near(output.wheel_lf.cmd.velocity, unlimited.wheel_lf.cmd.velocity * scale) &&
               near(output.wheel_lb.cmd.velocity, -unlimited.wheel_lb.cmd.velocity * scale) &&
-              near(output.wheel_rb.cmd.velocity, unlimited.wheel_rb.cmd.velocity * scale),
+              near(output.wheel_rb.cmd.velocity, unlimited.wheel_rb.cmd.velocity * scale) &&
+              near(output.wheel_rf.cmd.velocity, 5.0f),
         "Wheel saturation preserves chassis ratios before applying installation direction");
     feedback.wheel_rf.state = motor::state::offline;
     output = limited.update({true, 1.0f, 0.0f, 0.0f}, feedback);
@@ -433,8 +471,8 @@ void test_chassis_modes()
     input.yaw.state = motor::state::online;
     input.chassis.wheel_lf.state = motor::state::online;
     input.chassis.wheel_lb.state = motor::state::online;
-    input.chassis.wheel_rf.state = motor::state::online;
     input.chassis.wheel_rb.state = motor::state::online;
+    input.chassis.wheel_rf.state = motor::state::online;
 
     const auto matches = [&](const chassis::output& actual, float vx, float vy, float wz)
     {
@@ -442,8 +480,8 @@ void test_chassis_modes()
         return actual.wheel_lf.mode == motor::mode::vel &&
                near(actual.wheel_lf.cmd.velocity, expected.wheel_lf.cmd.velocity) &&
                near(actual.wheel_lb.cmd.velocity, expected.wheel_lb.cmd.velocity) &&
-               near(actual.wheel_rf.cmd.velocity, expected.wheel_rf.cmd.velocity) &&
-               near(actual.wheel_rb.cmd.velocity, expected.wheel_rb.cmd.velocity);
+               near(actual.wheel_rb.cmd.velocity, expected.wheel_rb.cmd.velocity) &&
+               near(actual.wheel_rf.cmd.velocity, expected.wheel_rf.cmd.velocity);
     };
     input.yaw.fdb.position = config.chassis.yaw_front;
     check(matches(controller.update(input), 0.0f, 0.0f, 0.0f),
@@ -1016,8 +1054,8 @@ void test_control_tasks()
     wheels.remote = input.remote;
     wheels.chassis.wheel_lf.state = motor::state::online;
     wheels.chassis.wheel_lb.state = motor::state::online;
-    wheels.chassis.wheel_rf.state = motor::state::online;
     wheels.chassis.wheel_rb.state = motor::state::online;
+    wheels.chassis.wheel_rf.state = motor::state::online;
     input.attitude.online = false;
     check(!gimbal.update(input).aim.ready &&
               chassis.update(wheels).wheel_lf.mode == motor::mode::vel,

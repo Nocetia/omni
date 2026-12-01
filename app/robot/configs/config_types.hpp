@@ -41,7 +41,7 @@ struct chassis_params
     float wheel_radius_m = 0.0f;
     float radius_m = 0.0f;                      // chassis centre to wheel contact, square X-drive
     float max_wheel_speed = 0.0f;               // rad/s, zero disables output
-    float wheel_dir[4]{1.0f, 1.0f, 1.0f, 1.0f}; // lf, lb, rf, rb
+    float wheel_dir[4]{1.0f, 1.0f, 1.0f, 1.0f}; // lf, lb, rb, rf (counter-clockwise from above)
     // Yaw motor feedback positions when aligned with each physical chassis head, rad.
     float yaw_front = 0.0f;
     float yaw_rear = math::pi;
