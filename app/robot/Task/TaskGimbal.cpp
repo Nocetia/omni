@@ -1,7 +1,125 @@
 #include "control/control.hpp"
 #include "configs/robot_config.hpp"
+#include "dji_manager.hpp"
+#include "dm4310.hpp"
+#include "dm_manager.hpp"
+#include "m2006.hpp"
+#include "m3508.hpp"
 #include "main.h"
 #include "tx_api.h"
+
+namespace
+{
+motor::dji::m3508 fric_left{motor::dji::m3508::gear_ratio::direct_drive};
+motor::dji::m3508 fric_right{motor::dji::m3508::gear_ratio::direct_drive};
+motor::dji::m2006 trigger;
+motor::dji::manager shooter_motors;
+
+constexpr motor::dm::config_t dm_config{robot::cfg::dm_position_limit,
+    robot::cfg::dm_velocity_limit, robot::cfg::dm_torque_limit, 1.0f, true};
+motor::dm::dm4310 yaw_motor{dm_config, motor::dm::firmware_mode::mit};
+motor::dm::dm4310 pitch_motor{dm_config, motor::dm::firmware_mode::mit};
+motor::dm::dm4310 roll_motor{dm_config, motor::dm::firmware_mode::mit};
+motor::dm::manager gimbal_motors;
+bool yaw_enabled = false;
+bool pitch_enabled = false;
+bool roll_enabled = false;
+
+void configure_speed_pid(motor::dji::motor& instance, const robot::cfg::pid_params& config)
+{
+    instance.speed_pid.tune(config.kp, config.ki, config.kd);
+    instance.speed_pid.max_iout = config.max_iout;
+}
+
+robot::motor_feedback read_motor(const motor::motor& instance)
+{
+    return {instance.motor_state, instance.fdb};
+}
+
+void apply(motor::dji::motor& instance, const robot::motor_command& command)
+{
+    instance.motor_mode = command.mode;
+    instance.cmd = command.cmd;
+    if (command.mode == motor::mode::relax)
+    {
+        instance.speed_pid.reset_state(0.0f, instance.fdb.velocity);
+    }
+}
+
+void apply(motor::dm::motor& instance, const robot::motor_command& command, bool& enabled)
+{
+    instance.motor_mode = command.mode;
+    instance.cmd = command.cmd;
+    if (command.mode == motor::mode::relax)
+    {
+        enabled = false;
+    }
+    else if (!enabled)
+    {
+        enabled = gimbal_motors.special(instance, motor::dm::special_command::enable);
+    }
+}
+
+void select_motor_test(robot::gimbal_output& output)
+{
+    using target = robot::cfg::motor_test_target;
+    if constexpr (robot::cfg::motor_test != target::none)
+    {
+        output = {};
+        switch (robot::cfg::motor_test)
+        {
+            case target::fric_left:
+                output.shooter.fric_left.mode = motor::mode::vel;
+                output.shooter.fric_left.cmd.velocity = robot::cfg::motor_test_velocity;
+                break;
+            case target::fric_right:
+                output.shooter.fric_right.mode = motor::mode::vel;
+                output.shooter.fric_right.cmd.velocity = robot::cfg::motor_test_velocity;
+                break;
+            case target::trigger:
+                output.shooter.trigger.mode = motor::mode::vel;
+                output.shooter.trigger.cmd.velocity = robot::cfg::motor_test_velocity;
+                break;
+            case target::yaw:
+                output.gimbal.yaw.mode = motor::mode::torque;
+                output.gimbal.yaw.cmd.torque = robot::cfg::motor_test_torque;
+                break;
+            case target::pitch:
+                output.gimbal.pitch.mode = motor::mode::torque;
+                output.gimbal.pitch.cmd.torque = robot::cfg::motor_test_torque;
+                break;
+            case target::roll:
+                output.gimbal.roll.mode = motor::mode::torque;
+                output.gimbal.roll.cmd.torque = robot::cfg::motor_test_torque;
+                break;
+            default:
+                break;
+        }
+    }
+}
+} // namespace
+
+bool gimbal_motors_register() noexcept
+{
+    using namespace robot;
+
+    configure_speed_pid(fric_left, cfg::fric_speed_pid);
+    configure_speed_pid(fric_right, cfg::fric_speed_pid);
+    configure_speed_pid(trigger, cfg::trigger_speed_pid);
+    if (!shooter_motors.register_motor(fric_left, cfg::shooter_can.instance, cfg::fric_left_id) ||
+        !shooter_motors.register_motor(fric_right, cfg::shooter_can.instance, cfg::fric_right_id) ||
+        !shooter_motors.register_motor(trigger, cfg::shooter_can.instance, cfg::trigger_id) ||
+        !gimbal_motors.register_motor(
+            yaw_motor, cfg::gimbal_can.instance, cfg::yaw_control_id, cfg::yaw_feedback_id) ||
+        !gimbal_motors.register_motor(
+            pitch_motor, cfg::gimbal_can.instance, cfg::pitch_control_id, cfg::pitch_feedback_id) ||
+        !gimbal_motors.register_motor(
+            roll_motor, cfg::gimbal_can.instance, cfg::roll_control_id, cfg::roll_feedback_id))
+    {
+        return false;
+    }
+    return gimbal_motors.set_tx_period(roll_motor, cfg::roll_tx_period_us);
+}
 
 void gimbal_thread_entry(ULONG)
 {
@@ -21,14 +139,43 @@ void gimbal_thread_entry(ULONG)
     uint32_t previous_ms = HAL_GetTick();
     for (;;)
     {
+        shooter_motors.update_feedback(fric_left);
+        shooter_motors.update_feedback(fric_right);
+        shooter_motors.update_feedback(trigger);
+        
+        gimbal_motors.update_feedback(yaw_motor);
+        gimbal_motors.update_feedback(pitch_motor);
+        gimbal_motors.update_feedback(roll_motor);
+
         sensors.read(input);
         input.now_ms = HAL_GetTick();
         input.dt_s = static_cast<float>(input.now_ms - previous_ms) * 0.001f;
         previous_ms = input.now_ms;
 
-        const auto output = control.update(input);
-        // Latest-value diagnostics/integration output, not a background motor-send service.
-        // Hardware integration must apply these commands to this task's own motors here.
+        auto output = control.update(input);
+        select_motor_test(output);
+        apply(fric_left, output.shooter.fric_left);
+        apply(fric_right, output.shooter.fric_right);
+        apply(trigger, output.shooter.trigger);
+        apply(yaw_motor, output.gimbal.yaw, yaw_enabled);
+        apply(pitch_motor, output.gimbal.pitch, pitch_enabled);
+        apply(roll_motor, output.gimbal.roll, roll_enabled);
+
+        shooter_motors.update();
+        gimbal_motors.update();
+        const uint32_t now_us = HAL_GetTick() * 1000U;
+        shooter_motors.transmit(now_us);
+        gimbal_motors.transmit(now_us);
+
+        gimbal_sample sample{};
+        sample.received_ms = HAL_GetTick();
+        sample.gimbal.yaw = read_motor(yaw_motor);
+        sample.gimbal.pitch = read_motor(pitch_motor);
+        sample.gimbal.roll = read_motor(roll_motor);
+        sample.fric_left = read_motor(fric_left);
+        sample.fric_right = read_motor(fric_right);
+        sample.trigger = read_motor(trigger);
+        gimbal_feedback.publish(sample);
         gimbal_outputs.publish(output);
 
         tx_thread_sleep(cfg::gimbal_thread.period_ticks);

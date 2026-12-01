@@ -1,6 +1,7 @@
 #include "configs/robot_config.hpp"
 #include "control/control.hpp"
 #include "Service/vision.hpp"
+#include "bsp_can.hpp"
 #include "user_config.hpp"
 #include "main.h"
 #include "tx_api.h"
@@ -25,6 +26,8 @@ extern void gimbal_thread_entry(ULONG initial_input);
 extern void chassis_thread_entry(ULONG initial_input);
 extern void input_thread_entry(ULONG initial_input);
 extern void vision_thread_entry(ULONG initial_input);
+extern bool gimbal_motors_register() noexcept;
+extern bool chassis_motors_register() noexcept;
 extern void referee_shoot_received(const referee::sample<ShootData_t>& sample);
 
 extern "C" void app_start()
@@ -64,6 +67,11 @@ extern "C" void app_start()
         Error_Handler();
         return;
     }
+    if (!gimbal_motors_register() || !chassis_motors_register())
+    {
+        Error_Handler();
+        return;
+    }
     auto attitude_status = pnxtypes::status::ok;
     if constexpr (std::string_view(user_config::ahrs_device) == "bmi088")
     {
@@ -89,6 +97,14 @@ extern "C" void app_start()
             Error_Handler();
             return;
         }
+    }
+
+    if (bsp::can::init(cfg::shooter_can) != pnxtypes::status::ok ||
+        bsp::can::init(cfg::chassis_can) != pnxtypes::status::ok ||
+        bsp::can::init(cfg::gimbal_can) != pnxtypes::status::ok)
+    {
+        Error_Handler();
+        return;
     }
 
     // app_start runs before scheduling; all dependencies exist before any task executes.

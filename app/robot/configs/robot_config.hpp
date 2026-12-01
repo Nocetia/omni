@@ -7,13 +7,12 @@
 
 namespace robot::cfg
 {
-inline constexpr bsp::can::config shooter_can{bsp::can::handle::fdcan1, bsp::can::id_type::standard};
-inline constexpr bsp::can::config chassis_can{bsp::can::handle::fdcan2, bsp::can::id_type::standard};
-inline constexpr bsp::can::config gimbal_can{bsp::can::handle::fdcan3, bsp::can::id_type::standard};
-
-inline constexpr std::uint16_t yaw_id = 0x201;
-inline constexpr std::uint16_t pitch_id = 0x202;
-inline constexpr std::uint16_t roll_id = 0x203;
+inline constexpr bsp::can::config shooter_can{
+    bsp::can::handle::fdcan1, bsp::can::id_type::standard};
+inline constexpr bsp::can::config chassis_can{
+    bsp::can::handle::fdcan2, bsp::can::id_type::standard};
+inline constexpr bsp::can::config gimbal_can{
+    bsp::can::handle::fdcan3,  bsp::can::id_type::standard};
 
 inline constexpr std::uint16_t fric_left_id = 0x201;
 inline constexpr std::uint16_t fric_right_id = 0x202;
@@ -23,6 +22,43 @@ inline constexpr std::uint16_t wheel_lf_id = 0x201;
 inline constexpr std::uint16_t wheel_lb_id = 0x202;
 inline constexpr std::uint16_t wheel_rb_id = 0x203;
 inline constexpr std::uint16_t wheel_rf_id = 0x204;
+
+inline constexpr std::uint16_t yaw_control_id = 0x01;
+inline constexpr std::uint16_t pitch_control_id = 0x02;
+inline constexpr std::uint16_t roll_control_id = 0x03;
+inline constexpr std::uint16_t yaw_feedback_id = 0x11;
+inline constexpr std::uint16_t pitch_feedback_id = 0x12;
+inline constexpr std::uint16_t roll_feedback_id = 0x13;
+
+inline constexpr float dm_position_limit = 2.0f * math::two_pi;
+inline constexpr float dm_velocity_limit = 15.0f;
+inline constexpr float dm_torque_limit = 10.0f;
+inline constexpr std::uint32_t roll_tx_period_us = 4000;
+
+// DJI speed-loop gains are discrete values tuned for the 1 ms motor tasks.
+inline constexpr pid_params fric_speed_pid{100.0f, 0.0f, 0.0f, 3.0f};
+inline constexpr pid_params trigger_speed_pid{200.0f, 0.0f, 0.0f, 1000.0f};
+inline constexpr pid_params wheel_speed_pid{200.0f, 0.2f, 0.0f, 4000.0f};
+
+enum class motor_test_target : std::uint8_t
+{
+    none,
+    fric_left,
+    fric_right,
+    trigger,
+    wheel_lf,
+    wheel_lb,
+    wheel_rb,
+    wheel_rf,
+    yaw,
+    pitch,
+    roll,
+};
+
+// Select one motor for direct CAN bring-up. Zero values test enable and feedback without motion.
+inline constexpr motor_test_target motor_test = motor_test_target::none;
+inline constexpr float motor_test_velocity = 0.0f; // output-shaft rad/s for DJI motors
+inline constexpr float motor_test_torque = 0.0f;   // Nm for DM4310
 
 inline constexpr pid_params yaw_pos_pid{0.5f, 0.0f, 0.0f, 0.0f};
 inline constexpr pid_params yaw_spd_pid{0.5f, 0.0f, 0.0f, 0.0f};
@@ -55,6 +91,7 @@ inline constexpr control_params control{remote, gimbal, shooter, chassis, 0.02f}
 inline constexpr thread_params gimbal_thread{4096, 4, 1};
 inline constexpr thread_params chassis_thread{4096, 4, 1};
 inline constexpr thread_params input_thread{4096, 3, 1};
+
 inline constexpr uint32_t vt03_baud_rate = 921600;
 inline constexpr uint32_t remote_retry_ms = 100; // UART startup/RX error retry, as in big_head.
 inline constexpr thread_params vision_thread{2048, 11, 2};
