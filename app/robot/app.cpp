@@ -15,17 +15,20 @@ TX_THREAD gimbal_thread;
 TX_THREAD chassis_thread;
 TX_THREAD input_thread;
 TX_THREAD vision_thread;
+TX_THREAD debug_thread;
 
 alignas(8) uint8_t gimbal_stack[robot::cfg::gimbal_thread.stack_bytes];
 alignas(8) uint8_t chassis_stack[robot::cfg::chassis_thread.stack_bytes];
 alignas(8) uint8_t input_stack[robot::cfg::input_thread.stack_bytes];
 alignas(8) uint8_t vision_stack[robot::cfg::vision_thread.stack_bytes];
+alignas(8) uint8_t debug_stack[robot::cfg::debug_thread.stack_bytes];
 } // namespace
 
 extern void gimbal_thread_entry(ULONG initial_input);
 extern void chassis_thread_entry(ULONG initial_input);
 extern void input_thread_entry(ULONG initial_input);
 extern void vision_thread_entry(ULONG initial_input);
+extern void debug_thread_entry(ULONG initial_input);
 extern bool gimbal_motors_register() noexcept;
 extern bool chassis_motors_register() noexcept;
 extern void referee_shoot_received(const referee::sample<ShootData_t>& sample);
@@ -59,10 +62,13 @@ extern "C" void app_start()
     const auto vision_status = tx_thread_create(&vision_thread, const_cast<CHAR*>("Vision"),
         vision_thread_entry, 0, vision_stack, sizeof(vision_stack), cfg::vision_thread.priority,
         cfg::vision_thread.priority, TX_NO_TIME_SLICE, TX_DONT_START);
+    const auto debug_status = tx_thread_create(&debug_thread, const_cast<CHAR*>("ServiceAlive"),
+        debug_thread_entry, 0, debug_stack, sizeof(debug_stack), cfg::debug_thread.priority,
+        cfg::debug_thread.priority, TX_NO_TIME_SLICE, TX_DONT_START);
 
     // Partial startup could leave only one subsystem controllable; start all or none.
     if (gimbal_status != TX_SUCCESS || chassis_status != TX_SUCCESS || input_status != TX_SUCCESS ||
-        vision_status != TX_SUCCESS)
+        vision_status != TX_SUCCESS || debug_status != TX_SUCCESS)
     {
         Error_Handler();
         return;
@@ -112,4 +118,5 @@ extern "C" void app_start()
     tx_thread_resume(&gimbal_thread);
     tx_thread_resume(&chassis_thread);
     tx_thread_resume(&vision_thread);
+    tx_thread_resume(&debug_thread);
 }

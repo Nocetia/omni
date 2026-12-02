@@ -91,6 +91,10 @@ inline constexpr control_params control{remote, gimbal, shooter, chassis, 0.02f}
 inline constexpr thread_params gimbal_thread{4096, 4, 1};
 inline constexpr thread_params chassis_thread{4096, 4, 1};
 inline constexpr thread_params input_thread{4096, 3, 1};
+inline constexpr thread_params debug_thread{2048, 15, 20};
+inline constexpr uint32_t debug_pulse_ticks = 150;
+inline constexpr uint32_t debug_code_gap_ticks = 1000;
+inline constexpr uint32_t debug_imu_timeout_ms = 100;
 
 inline constexpr uint32_t vt03_baud_rate = 921600;
 inline constexpr uint32_t remote_retry_ms = 100; // UART startup/RX error retry, as in big_head.
