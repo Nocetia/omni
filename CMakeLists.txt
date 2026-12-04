@@ -16,10 +16,25 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(ENABLE_ACQUISITION "Enable PNX high-speed acquisition" OFF)
+set(ACQUISITION_CHANNEL_COUNT 2 CACHE STRING "PNX acquisition float channel count")
+
+if(ENABLE_ACQUISITION AND NOT BOARD STREQUAL "h723_mc02")
+    message(FATAL_ERROR "ENABLE_ACQUISITION is currently supported only on h723_mc02")
+endif()
+if(ENABLE_ACQUISITION AND NOT ACQUISITION_CHANNEL_COUNT MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "ACQUISITION_CHANNEL_COUNT must be a positive integer")
+endif()
+
 add_executable(${PROJECT_NAME})
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    ENABLE_ACQUISITION=$<BOOL:${ENABLE_ACQUISITION}>
+    ACQUISITION_CHANNEL_COUNT=${ACQUISITION_CHANNEL_COUNT}
+)
 add_subdirectory(boards)
 add_subdirectory(libs)
 add_subdirectory(bsp)
+add_subdirectory(tools/acquisition)
 include(configs/scripts/generate_config.cmake)
 add_subdirectory(devices)
 add_subdirectory(modules)
